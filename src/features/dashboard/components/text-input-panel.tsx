@@ -76,7 +76,6 @@ export function TextInputPanel() {
           </Button>
         </div>
       </div>
-
     </div>
   )
 }
