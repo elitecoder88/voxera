@@ -4,11 +4,11 @@ import { getSignedAudioUrl } from "@/lib/r2";
 
 export async function GET(
   _request: Request,
-  { params }: { params: Promise<{ generationId: string }>}
+  { params }: { params: Promise<{ generationId: string }> },
 ) {
   const { userId, orgId } = await auth();
 
-  if (!userId || orgId) {
+  if (!userId || !orgId) {
     return new Response("Unauthorized", { status: 401 });
   }
 
@@ -19,7 +19,7 @@ export async function GET(
   });
 
   if (!generation) {
-    return new  Response("Not found", { status: 404 });
+    return new Response("Not found", { status: 404 });
   }
 
   if (!generation.r2ObjectKey) {
