@@ -26,7 +26,7 @@ export function VoicePreviewMobile({
   const selectedVoiceSeed = voice?.id ?? null;
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false)
+  const [isPlaying, setIsPlaying] = useState(false);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -54,7 +54,7 @@ export function VoicePreviewMobile({
     if (!isMobile) {
       audioRef.current?.pause();
     }
-  }, [isMobile]); 
+  }, [isMobile]);
 
   const togglePlayPause = () => {
     const audio = audioRef.current;
@@ -125,4 +125,3 @@ export function VoicePreviewMobile({
     </div>
   );
 };
-
