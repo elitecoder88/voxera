@@ -1,31 +1,48 @@
 import { auth } from "@clerk/nextjs/server";
 import { parseBuffer } from "music-metadata";
-import z from "zod";
+import { z } from "zod";
+import { polar } from "@/lib/polar";
+import { env } from "@/lib/env";
 import { prisma } from "@/lib/db";
 import { uploadAudio } from "@/lib/r2";
 import { VOICE_CATEGORIES } from "@/features/voices/data/voice-categories";
-import type { VoiceCategory } from "@/generated/prisma/enums";
+import type { VoiceCategory } from "@/generated/prisma/client";
 
-const createVoicesSchema = z.object({
+const createVoiceSchema = z.object({
   name: z.string().min(1, "Voice name is required"),
-  category: z.enum(VOICE_CATEGORIES as [VoiceCategory,... VoiceCategory[]]),
+  category: z.enum(VOICE_CATEGORIES as [VoiceCategory, ...VoiceCategory[]]),
   language: z.string().min(1, "Language is required"),
-  description: z.string().nullable(),
+  description: z.string().nullish(),
 });
 
-const MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024;
+const MAX_UPLOAD_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
 const MIN_AUDIO_DURATION_SECONDS = 10;
 
 export async function POST(request: Request) {
   const { userId, orgId } = await auth();
 
   if (!userId || !orgId) {
-    return Response.json({ error: "Unautorized" }, { status: 401 });
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+    // Check for active subscription before voice creation
+  try {
+    const customerState = await polar.customers.getStateExternal({
+      externalId: orgId,
+    });
+    const hasActiveSubscription =
+      (customerState.activeSubscriptions ?? []).length > 0;
+    if (!hasActiveSubscription) {
+      return Response.json({ error: "SUBSCRIPTION_REQUIRED" }, { status: 403 });
+    }
+  } catch {
+    // Customer doesn't exist in Polar yet -> no subscription
+    return Response.json({ error: "SUBSCRIPTION_REQUIRED" }, { status: 403 });
   }
 
   const url = new URL(request.url);
 
-  const validation = createVoicesSchema.safeParse({
+  const validation = createVoiceSchema.safeParse({
     name: url.searchParams.get("name"),
     category: url.searchParams.get("category"),
     language: url.searchParams.get("language"),
@@ -69,7 +86,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const normalizeContentType = 
+  const normalizedContentType =
     contentType.split(";")[0]?.trim() || "audio/wav";
 
   // Validate audio format and duration
@@ -77,7 +94,7 @@ export async function POST(request: Request) {
   try {
     const metadata = await parseBuffer(
       new Uint8Array(fileBuffer),
-      { mimeType: normalizeContentType },
+      { mimeType: normalizedContentType },
       { duration: true },
     );
     duration = metadata.format.duration ?? 0;
@@ -90,7 +107,7 @@ export async function POST(request: Request) {
 
   if (duration < MIN_AUDIO_DURATION_SECONDS) {
     return Response.json(
-      { 
+      {
         error: `Audio too short (${duration.toFixed(1)}s). Minimum duration is ${MIN_AUDIO_DURATION_SECONDS} seconds.`,
       },
       { status: 422 },
@@ -120,7 +137,7 @@ export async function POST(request: Request) {
     await uploadAudio({
       buffer: Buffer.from(fileBuffer),
       key: r2ObjectKey,
-      contentType: normalizeContentType,
+      contentType: normalizedContentType,
     });
 
     await prisma.voice.update({
@@ -148,8 +165,24 @@ export async function POST(request: Request) {
     );
   }
 
+  // Ingest usage event to Polar (fire-and-forget, don't block response)
+  polar.events
+    .ingest({
+      events: [
+        {
+          name: env.POLAR_METER_VOICE_CREATION,
+          externalCustomerId: orgId,
+          metadata: {},
+          timestamp: new Date(),
+        },
+      ],
+    })
+    .catch(() => {
+      // Silently fail - don't break the user experience for metering errors
+    });
+
   return Response.json(
-    { name, message: "Voice created successfully." },
+    { name, message: "Voice created successfully" },
     { status: 201 },
   );
 };

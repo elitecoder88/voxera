@@ -1,5 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
-import z from "zod";
+import { z } from "zod";
+import { polar } from "@/lib/polar";
+import { env } from "@/lib/env";
 import { TRPCError } from "@trpc/server";
 import { chatterbox } from "@/lib/chatterbox-client";
 import { prisma } from "@/lib/db";
@@ -28,14 +30,14 @@ export const generationsRouter = createTRPCRouter({
         audioUrl: `/api/audio/${generation.id}`,
       };
     }),
-
+  
   getAll: orgProcedure.query(async ({ ctx }) => {
     const generations = await prisma.generation.findMany({
       where: { orgId: ctx.orgId },
       orderBy: { createdAt: "desc" },
       omit: {
         orgId: true,
-        r2ObjectKey: true
+        r2ObjectKey: true,
       },
     });
 
@@ -53,12 +55,34 @@ export const generationsRouter = createTRPCRouter({
         repetitionPenalty: z.number().min(1).max(2).default(1.2),
       })
     )
-    .mutation(async ({ input, ctx}) => {
+    .mutation(async ({ input, ctx }) => {
+      // Check for active subscription before generation
+      try {
+        const customerState = await polar.customers.getStateExternal({
+          externalId: ctx.orgId,
+        });
+        const hasActiveSubscription =
+          (customerState.activeSubscriptions ?? []).length > 0;
+        if (!hasActiveSubscription) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "SUBSCRIPTION_REQUIRED",
+          });
+        }
+      } catch (err) {
+        if (err instanceof TRPCError) throw err;
+        // Customer doesn't exist in Polar yet -> no subscription
+        throw new TRPCError({
+          code: "FORBIDDEN",
+          message: "SUBSCRIPTION_REQUIRED",
+        });
+      }
+
       const voice = await prisma.voice.findUnique({
         where: {
           id: input.voiceId,
           OR: [
-            { variant: "SYSTEM" }, 
+            { variant: "SYSTEM" },
             { variant: "CUSTOM", orgId: ctx.orgId, }
           ],
         },
@@ -72,7 +96,7 @@ export const generationsRouter = createTRPCRouter({
       if (!voice) {
         throw new TRPCError({
           code: "NOT_FOUND",
-          message: " Voice not found",
+          message: "Voice not found",
         });
       }
 
@@ -109,11 +133,11 @@ export const generationsRouter = createTRPCRouter({
         });
       }
 
-      if(!(data instanceof ArrayBuffer)) {
+      if (!(data instanceof ArrayBuffer)) {
         throw new TRPCError({
           code: "INTERNAL_SERVER_ERROR",
           message: "Invalid audio response",
-        })
+        });
       }
 
       const buffer = Buffer.from(data);
@@ -152,7 +176,7 @@ export const generationsRouter = createTRPCRouter({
         });
 
         Sentry.logger.info("Audio generated", {
-          ordId: ctx.orgId,
+          orgId: ctx.orgId,
           generationId: generation.id,
         });
       } catch {
@@ -166,8 +190,8 @@ export const generationsRouter = createTRPCRouter({
             .catch(() => {});
         }
 
-        Sentry.logger.info("Generation failed", {
-          ordId: ctx.orgId,
+        Sentry.logger.error("Generation failed", {
+          orgId: ctx.orgId,
           voiceId: input.voiceId,
         });
 
@@ -184,9 +208,24 @@ export const generationsRouter = createTRPCRouter({
         });
       }
 
+      // Ingest usage event to Polar (fire-and-forget, don't block response)
+      polar.events
+        .ingest({
+          events: [
+            {
+              name: env.POLAR_METER_TTS_GENERATION,
+              externalCustomerId: ctx.orgId,
+              metadata: { [env.POLAR_METER_TTS_PROPERTY]: input.text.length },
+              timestamp: new Date(),
+            },
+          ],
+        })
+        .catch(() => {
+          // Silently fail - don't break the user experience for metering errors
+        });
+
       return {
-        id: generationId
+        id: generationId,
       };
     }),
 });
-
